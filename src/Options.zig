@@ -26,6 +26,7 @@ print_help: bool = false,
 junk: bool = false,
 ansi: bool = false,
 utf8: bool = false,
+clean: bool = false,
 replace: ?[2]u8 = null,
 newline: bool = false,
 input_fp: ?[]const u8 = null,
@@ -60,6 +61,8 @@ pub fn parse(self: *Self) !void {
             self.ansi = true;
         } else if (arg.is("-u", "--utf8")) {
             self.utf8 = true;
+        } else if (arg.is("-c", "--clean")) {
+            self.clean = true;
         } else if (arg.is("-r", "--replace")) {
             const ab = args.pop() orelse return error.ExpectedAB;
             if (ab.arg.len == 2) {
@@ -126,6 +129,7 @@ pub fn printHelp(self: Self, w: *std.Io.Writer) !void {
     try w.print("  -j/--junk        Remove binary junk\n", .{});
     try w.print("  -a/--ansi        Remove ANSI color codes\n", .{});
     try w.print("  -u/--utf8        Remove UTF-8 codepoints\n", .{});
+    try w.print("  -c/--clean       Remove leading [digits] or HH:MM:SS.mmm (with or without brackets) and one optional space from each line\n", .{});
     try w.print("  -r/--replace AB  Replace char A with B\n", .{});
     try w.print("  -r/--range START:SIZE  Select a line by byte offset for --state (repeatable)\n", .{});
     try w.print("  -s/--state STATE[:LINE]  Update Markdown state (1-based line); use - to clear\n", .{});

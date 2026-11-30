@@ -79,6 +79,13 @@ pub fn run(self: *Self) !void {
         did_something = true;
     }
 
+    if (self.options.clean) {
+        var clean: Clean = .{ .inoutput = content };
+        clean.call();
+        content = clean.inoutput;
+        did_something = true;
+    }
+
     if (!did_something) {
         std.log.err("Did not do anything", .{});
     } else if (self.options.output_fp orelse (if (updated != null) input_fp else null)) |output| {
@@ -211,6 +218,86 @@ const Junk = struct {
         }
     }
 };
+
+const Clean = struct {
+    inoutput: []u8,
+
+    fn call(self: *@This()) void {
+        var read_ix: usize = 0;
+        var write_ix: usize = 0;
+        var line_start = true;
+        while (read_ix < self.inoutput.len) {
+            if (line_start) {
+                if (prefixLength(self.inoutput[read_ix..])) |len| {
+                    read_ix += len;
+                    if (read_ix < self.inoutput.len and self.inoutput[read_ix] == ' ') read_ix += 1;
+                }
+            }
+            // Only match once at the original start of each line.
+            line_start = false;
+            if (read_ix == self.inoutput.len) break;
+            const ch = self.inoutput[read_ix];
+            self.inoutput[write_ix] = ch;
+            write_ix += 1;
+            read_ix += 1;
+            line_start = ch == '\n' or ch == '\r';
+        }
+        self.inoutput.len = write_ix;
+    }
+
+    fn prefixLength(input: []const u8) ?usize {
+        if (input.len == 0) return null;
+        const bracketed = input[0] == '[';
+        if (bracketed) {
+            var end: usize = 1;
+            while (end < input.len and std.ascii.isDigit(input[end])) : (end += 1) {}
+            if (end > 1 and end < input.len and input[end] == ']') return end + 1;
+        }
+
+        const timestamp_format: []const u8 = if (bracketed) "[00:00:00.000]" else "00:00:00.000";
+        if (input.len < timestamp_format.len) return null;
+        for (timestamp_format, 0..) |ch, ix| {
+            if (ch == '0') {
+                if (!std.ascii.isDigit(input[ix])) return null;
+            } else if (input[ix] != ch) {
+                return null;
+            }
+        }
+        // Do not partially strip a timestamp with extra fractional digits.
+        if (!bracketed and input.len > timestamp_format.len and std.ascii.isDigit(input[timestamp_format.len])) return null;
+        return timestamp_format.len;
+    }
+};
+
+test "clean removes only bracketed numbers and timestamps at line starts" {
+    const cases = [_]struct { input: []const u8, expected: []const u8 }{
+        .{ .input = "", .expected = "" },
+        .{ .input = "[123]hello\n[0] world\n[42]", .expected = "hello\nworld\n" },
+        .{ .input = "[1]  indented\n[2]\ttab\n[3] \r\n[4] ", .expected = " indented\n\ttab\n\r\n" },
+        .{ .input = "\n[1]\n\n[22]last", .expected = "\n\n\nlast" },
+        .{ .input = "[1]a\r\n[2]b\r[3]c", .expected = "a\r\nb\rc" },
+        .{ .input = " [1]indented\ntext [2]\n\t[3]tab", .expected = " [1]indented\ntext [2]\n\t[3]tab" },
+        .{ .input = "[]\n[+]\n[1+]\n[abc]\n[12x]\n[123\n[", .expected = "[]\n[+]\n[1+]\n[abc]\n[12x]\n[123\n[" },
+        .{ .input = "[1][2]text", .expected = "[2]text" },
+        .{ .input = "[123456789012345678901234567890]text", .expected = "text" },
+        .{ .input = "[00:00:06.010] text\n[12:34:56.789]next\r\n[00:00:00.000]", .expected = "text\nnext\r\n" },
+        .{ .input = "[00:00:06.010]  indent\n[00:00:06.010]\ttab\r[01:02:03.004] ", .expected = " indent\n\ttab\r" },
+        .{ .input = "text [00:00:06.010]\n [00:00:06.010]", .expected = "text [00:00:06.010]\n [00:00:06.010]" },
+        .{ .input = "[0:00:06.010]\n[00:00:06.01]\n[00:00:06.0100]\n[00:00:06,010]\n[00:00:0x.010]\n[00:00:06.010", .expected = "[0:00:06.010]\n[00:00:06.01]\n[00:00:06.0100]\n[00:00:06,010]\n[00:00:0x.010]\n[00:00:06.010" },
+        .{ .input = "[00:00:06.010][1]text", .expected = "[1]text" },
+        .{ .input = "00:00:06.010 text\n12:34:56.789next\r\n00:00:00.000", .expected = "text\nnext\r\n" },
+        .{ .input = "00:00:06.010  indent\n00:00:06.010\ttab\r01:02:03.004 ", .expected = " indent\n\ttab\r" },
+        .{ .input = "text 00:00:06.010\n 00:00:06.010\n123 text", .expected = "text 00:00:06.010\n 00:00:06.010\n123 text" },
+        .{ .input = "0:00:06.010\n00:00:06.01\n00:00:06.0100\n00:00:06,010\n00:00:0x.010\n00:00:", .expected = "0:00:06.010\n00:00:06.01\n00:00:06.0100\n00:00:06,010\n00:00:0x.010\n00:00:" },
+    };
+    for (cases) |case| {
+        const buffer = try std.testing.allocator.dupe(u8, case.input);
+        defer std.testing.allocator.free(buffer);
+        var clean: Clean = .{ .inoutput = buffer };
+        clean.call();
+        try std.testing.expectEqualStrings(case.expected, clean.inoutput);
+    }
+}
 
 const Replace = struct {
     a: u8,
