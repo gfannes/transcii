@@ -33,6 +33,8 @@ input_fp: ?[]const u8 = null,
 output_fp: ?[]const u8 = null,
 state: ?[]const u8 = null,
 line_number: ?usize = null,
+enable: ?bool = null,
+enable_line: ?usize = null,
 ranges: std.ArrayList(Range) = .empty,
 helix_ranges: bool = false,
 
@@ -81,10 +83,14 @@ pub fn parse(self: *Self) !void {
             self.state = value[0..end];
             self.line_number = null;
             if (end < value.len) {
-                const line = try parseDecimal(value[end + 1 ..]);
-                if (line == 0) return error.InvalidLineNumber;
-                self.line_number = line;
+                self.line_number = try parseLineNumber(value[end + 1 ..]);
             }
+        } else if (arg.is("-e", "--enable")) {
+            const value = (args.pop() orelse return error.ExpectedEnable).arg;
+            const end = std.mem.indexOfScalar(u8, value, ':') orelse value.len;
+            if (end != 1 or (value[0] != '0' and value[0] != '1')) return error.ExpectedEnable;
+            self.enable = value[0] == '1';
+            self.enable_line = if (end < value.len) try parseLineNumber(value[end + 1 ..]) else null;
         } else if (arg.is("-n", "--newline")) {
             self.newline = true;
         } else if (arg.is("-i", "--input")) {
@@ -98,13 +104,16 @@ pub fn parse(self: *Self) !void {
     }
 
     if (self.print_help) return;
-    if (self.state == null) {
+    if (self.state == null and self.enable == null) {
         if (self.ranges.items.len != 0) return error.ExpectedState;
         return;
     }
 
     if (self.input_fp == null) self.input_fp = self.environ.get("helix_filepath");
-    if (self.line_number != null or self.ranges.items.len != 0) return;
+    if (self.ranges.items.len != 0) return;
+    const state_uses_ranges = self.state != null and self.line_number == null;
+    const enable_uses_ranges = self.enable != null and self.enable_line == null;
+    if (!state_uses_ranges and !enable_uses_ranges) return;
 
     const count = try parseDecimal(self.environ.get("helix_range_count") orelse return);
     self.helix_ranges = true;
@@ -114,6 +123,12 @@ pub fn parse(self: *Self) !void {
         const value = self.environ.get(key) orelse return error.ExpectedHelixRange;
         try self.ranges.append(self.a, try Range.parse(value));
     }
+}
+
+fn parseLineNumber(value: []const u8) !usize {
+    const line = try parseDecimal(value);
+    if (line == 0) return error.InvalidLineNumber;
+    return line;
 }
 
 fn parseDecimal(value: []const u8) !usize {
@@ -131,11 +146,12 @@ pub fn printHelp(self: Self, w: *std.Io.Writer) !void {
     try w.print("  -u/--utf8        Remove UTF-8 codepoints\n", .{});
     try w.print("  -c/--clean       Remove leading [digits] or HH:MM:SS.mmm (with or without brackets) and one optional space from each line\n", .{});
     try w.print("  -r/--replace AB  Replace char A with B\n", .{});
-    try w.print("  -r/--range START:SIZE  Select a line by byte offset for --state (repeatable)\n", .{});
+    try w.print("  -r/--range START:SIZE  Select a line by byte offset for Markdown edits (repeatable)\n", .{});
     try w.print("  -s/--state STATE[:LINE]  Update Markdown state (1-based line); use - to clear\n", .{});
+    try w.print("  -e/--enable BOOL[:LINE]  Use square brackets (1) or round brackets (0) for a task annotation (1-based line)\n", .{});
     try w.print("  -n/--newline     Change newlines to Linux format\n", .{});
     try w.print("  -i/--input       Input filename\n", .{});
     try w.print("  -o/--output      Output filename\n", .{});
-    try w.print("Markdown state updates default to the input file and use Helix input and ranges as fallbacks.\n", .{});
+    try w.print("Markdown edits default to the input file and use Helix input and ranges as fallbacks.\n", .{});
     try w.print("Developed by Geert Fannes.\n", .{});
 }

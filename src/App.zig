@@ -40,8 +40,8 @@ pub fn run(self: *Self) !void {
     defer self.a.free(file_content);
 
     var content = file_content;
-    const updated = if (self.options.state) |state|
-        try markdown.setState(self.a, content, state, self.options.line_number, self.options.ranges.items, self.options.helix_ranges)
+    const updated = if (self.options.state != null or self.options.enable != null)
+        try markdown.updateTasks(self.a, content, self.options.state, self.options.enable, self.options.line_number, self.options.enable_line, self.options.ranges.items, self.options.helix_ranges)
     else
         null;
     defer if (updated) |buffer| self.a.free(buffer);
@@ -87,7 +87,7 @@ pub fn run(self: *Self) !void {
     }
 
     if (!did_something) {
-        std.log.err("Did not do anything", .{});
+        if (self.options.enable == null) std.log.err("Did not do anything", .{});
     } else if (self.options.output_fp orelse (if (updated != null) input_fp else null)) |output| {
         try std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = output, .data = content });
     }
