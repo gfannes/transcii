@@ -1,5 +1,6 @@
 const std = @import("std");
-const Range = @import("Options.zig").Range;
+const Options = @import("Options.zig");
+const Range = Options.Range;
 
 pub fn updateTasks(
     a: std.mem.Allocator,
@@ -8,13 +9,16 @@ pub fn updateTasks(
     enable: ?bool,
     line_number: ?usize,
     enable_line: ?usize,
+    order: ?Options.Order,
     ranges: []Range,
     helix_ranges: bool,
 ) !?[]u8 {
+    const order_line = if (order) |edit| edit.line else null;
     const use_ranges = ranges.len != 0 and
-        ((state != null and line_number == null) or (enable != null and enable_line == null));
-    if (!use_ranges and line_number == null and enable_line == null) return null;
-    if (state == null and content.len == 0) return null;
+        ((state != null and line_number == null) or (enable != null and enable_line == null) or
+            (order != null and order_line == null));
+    if (!use_ranges and line_number == null and enable_line == null and order_line == null) return null;
+    if (state == null and order == null and content.len == 0) return null;
 
     if (use_ranges) {
         const length = if (helix_ranges) try std.unicode.utf8CountCodepoints(content) else content.len;
@@ -63,7 +67,8 @@ pub fn updateTasks(
 
         const selected_state = if (if (line_number) |target| target == number else range_selected) state else null;
         const selected_enable = if (if (enable_line) |target| target == number else range_selected) enable else null;
-        if (selected_state != null or selected_enable != null) {
+        const selected_order = if (if (order_line) |target| target == number else range_selected) order else null;
+        if (selected_state != null or selected_enable != null or selected_order != null) {
             var body_end = newline orelse end;
             if (separator == '\n' and body_end > start and content[body_end - 1] == '\r') body_end -= 1;
             const line = content[start..body_end];
@@ -81,6 +86,9 @@ pub fn updateTasks(
                     body[length - 1] = if (enabled) ']' else ')';
                 }
             }
+            if (selected_order) |edit| {
+                try updateOrder(a, &output, output_start, edit.diff);
+            }
             changed = changed or !std.mem.eql(u8, line, output.items[output_start..]);
             try output.appendSlice(a, content[body_end..end]);
         } else {
@@ -89,9 +97,32 @@ pub fn updateTasks(
         start = end;
     }
 
-    if ((line_number orelse 0) >= number or (enable_line orelse 0) >= number) return error.LineOutsideFile;
-    if (!changed and !(state != null and (line_number != null or use_ranges))) return null;
+    if (@max(line_number orelse 0, enable_line orelse 0, order_line orelse 0) >= number) return error.LineOutsideFile;
+    if (!changed and !(state != null and (line_number != null or use_ranges)) and
+        !(order != null and (order_line != null or use_ranges))) return null;
     return try output.toOwnedSlice(a);
+}
+
+fn updateOrder(a: std.mem.Allocator, output: *std.ArrayList(u8), line_start: usize, diff: i64) !void {
+    var search_start = line_start;
+    while (std.mem.indexOfPos(u8, output.items, search_start, "&#")) |marker| {
+        const start = marker + 2;
+        var end = start;
+        if (end < output.items.len and output.items[end] == '-') end += 1;
+        const digits_start = end;
+        while (end < output.items.len and std.ascii.isDigit(output.items[end])) : (end += 1) {}
+        if (end > digits_start) {
+            const current = try std.fmt.parseInt(i64, output.items[start..end], 10);
+            const sum = @as(i128, current) + diff;
+            const updated = std.math.cast(i64, @max(0, sum)) orelse return error.Overflow;
+            if (updated == current) return;
+            var buffer: [20]u8 = undefined;
+            const replacement = try std.fmt.bufPrint(&buffer, "{d}", .{updated});
+            try output.replaceRange(a, start, end - start, replacement);
+            return;
+        }
+        search_start = start;
+    }
 }
 
 fn rangeStartsBefore(_: void, lhs: Range, rhs: Range) bool {
@@ -106,7 +137,7 @@ test "Helix selections update every overlapping line once" {
         .{ .start = 2, .size = 26 },
         .{ .start = 38, .size = 0 },
     };
-    const updated = (try updateTasks(a, content, "CUSTOM", null, null, null, &ranges, true)).?;
+    const updated = (try updateTasks(a, content, "CUSTOM", null, null, null, null, &ranges, true)).?;
     defer a.free(updated);
     try std.testing.expectEqualStrings(
         "CUSTOM é first\r\n- CUSTOM second\r\n# CUSTOM third\r\n- fourth\r\nCUSTOM last",

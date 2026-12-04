@@ -16,6 +16,11 @@ pub const Range = struct {
     }
 };
 
+pub const Order = struct {
+    diff: i64,
+    line: ?usize,
+};
+
 a: std.mem.Allocator,
 
 cli_args: rubr.cli.Args = undefined,
@@ -35,6 +40,7 @@ state: ?[]const u8 = null,
 line_number: ?usize = null,
 enable: ?bool = null,
 enable_line: ?usize = null,
+order: ?Order = null,
 ranges: std.ArrayList(Range) = .empty,
 helix_ranges: bool = false,
 
@@ -91,6 +97,19 @@ pub fn parse(self: *Self) !void {
             if (end != 1 or (value[0] != '0' and value[0] != '1')) return error.ExpectedEnable;
             self.enable = value[0] == '1';
             self.enable_line = if (end < value.len) try parseLineNumber(value[end + 1 ..]) else null;
+        } else if (arg.is("-O", "--order")) {
+            const value = (args.pop() orelse return error.ExpectedOrder).arg;
+            const end = std.mem.indexOfScalar(u8, value, ':') orelse value.len;
+            const diff = value[0..end];
+            if (diff.len == 0) return error.ExpectedOrder;
+            const digits = if (diff[0] == '-' or diff[0] == '+') diff[1..] else diff;
+            for (digits) |digit| {
+                if (!std.ascii.isDigit(digit)) return error.InvalidCharacter;
+            }
+            self.order = .{
+                .diff = try std.fmt.parseInt(i64, diff, 10),
+                .line = if (end < value.len) try parseLineNumber(value[end + 1 ..]) else null,
+            };
         } else if (arg.is("-n", "--newline")) {
             self.newline = true;
         } else if (arg.is("-i", "--input")) {
@@ -104,7 +123,7 @@ pub fn parse(self: *Self) !void {
     }
 
     if (self.print_help) return;
-    if (self.state == null and self.enable == null) {
+    if (self.state == null and self.enable == null and self.order == null) {
         if (self.ranges.items.len != 0) return error.ExpectedState;
         return;
     }
@@ -113,7 +132,8 @@ pub fn parse(self: *Self) !void {
     if (self.ranges.items.len != 0) return;
     const state_uses_ranges = self.state != null and self.line_number == null;
     const enable_uses_ranges = self.enable != null and self.enable_line == null;
-    if (!state_uses_ranges and !enable_uses_ranges) return;
+    const order_uses_ranges = if (self.order) |order| order.line == null else false;
+    if (!state_uses_ranges and !enable_uses_ranges and !order_uses_ranges) return;
 
     const count = try parseDecimal(self.environ.get("helix_range_count") orelse return);
     self.helix_ranges = true;
@@ -149,6 +169,7 @@ pub fn printHelp(self: Self, w: *std.Io.Writer) !void {
     try w.print("  -r/--range START:SIZE  Select a line by byte offset for Markdown edits (repeatable)\n", .{});
     try w.print("  -s/--state STATE[:LINE]  Update Markdown state (1-based line); use - to clear\n", .{});
     try w.print("  -e/--enable BOOL[:LINE]  Use square brackets (1) or round brackets (0) for a task annotation (1-based line)\n", .{});
+    try w.print("  -O/--order DIFF[:LINE]  Add a signed difference to an order element (1-based line)\n", .{});
     try w.print("  -n/--newline     Change newlines to Linux format\n", .{});
     try w.print("  -i/--input       Input filename\n", .{});
     try w.print("  -o/--output      Output filename\n", .{});

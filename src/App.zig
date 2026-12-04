@@ -40,8 +40,18 @@ pub fn run(self: *Self) !void {
     defer self.a.free(file_content);
 
     var content = file_content;
-    const updated = if (self.options.state != null or self.options.enable != null)
-        try markdown.updateTasks(self.a, content, self.options.state, self.options.enable, self.options.line_number, self.options.enable_line, self.options.ranges.items, self.options.helix_ranges)
+    const updated = if (self.options.state != null or self.options.enable != null or self.options.order != null)
+        try markdown.updateTasks(
+            self.a,
+            content,
+            self.options.state,
+            self.options.enable,
+            self.options.line_number,
+            self.options.enable_line,
+            self.options.order,
+            self.options.ranges.items,
+            self.options.helix_ranges,
+        )
     else
         null;
     defer if (updated) |buffer| self.a.free(buffer);
