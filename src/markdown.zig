@@ -114,7 +114,17 @@ fn updateOrder(a: std.mem.Allocator, output: *std.ArrayList(u8), line_start: usi
         if (end > digits_start) {
             const current = try std.fmt.parseInt(i64, output.items[start..end], 10);
             const sum = @as(i128, current) + diff;
-            const updated = std.math.cast(i64, @max(0, sum)) orelse return error.Overflow;
+            if (sum < 0) {
+                var remove_start = marker;
+                if (marker > line_start and output.items[marker - 1] == ' ') {
+                    remove_start -= 1;
+                } else if (end < output.items.len and output.items[end] == ' ') {
+                    end += 1;
+                }
+                try output.replaceRange(a, remove_start, end - remove_start, "");
+                return;
+            }
+            const updated = std.math.cast(i64, sum) orelse return error.Overflow;
             if (updated == current) return;
             var buffer: [20]u8 = undefined;
             const replacement = try std.fmt.bufPrint(&buffer, "{d}", .{updated});
@@ -122,6 +132,12 @@ fn updateOrder(a: std.mem.Allocator, output: *std.ArrayList(u8), line_start: usi
             return;
         }
         search_start = start;
+    }
+    if (diff > 0) {
+        const needs_space = output.items.len > line_start and output.items[output.items.len - 1] != ' ';
+        var buffer: [22]u8 = undefined;
+        const marker = try std.fmt.bufPrint(&buffer, "{s}&#{d}", .{ if (needs_space) " " else "", diff });
+        try output.appendSlice(a, marker);
     }
 }
 
