@@ -113,7 +113,7 @@ fn updateOrder(a: std.mem.Allocator, output: *std.ArrayList(u8), line_start: usi
         while (end < output.items.len and std.ascii.isDigit(output.items[end])) : (end += 1) {}
         if (end > digits_start) {
             const current = try std.fmt.parseInt(i64, output.items[start..end], 10);
-            const sum = @as(i128, current) + diff;
+            const sum = adjustedOrder(current, diff);
             if (sum < 0) {
                 var remove_start = marker;
                 if (marker > line_start and output.items[marker - 1] == ' ') {
@@ -136,9 +136,16 @@ fn updateOrder(a: std.mem.Allocator, output: *std.ArrayList(u8), line_start: usi
     if (diff > 0) {
         const needs_space = output.items.len > line_start and output.items[output.items.len - 1] != ' ';
         var buffer: [22]u8 = undefined;
-        const marker = try std.fmt.bufPrint(&buffer, "{s}&#{d}", .{ if (needs_space) " " else "", diff });
+        const updated = std.math.cast(i64, adjustedOrder(0, diff)) orelse return error.Overflow;
+        const marker = try std.fmt.bufPrint(&buffer, "{s}&#{d}", .{ if (needs_space) " " else "", updated });
         try output.appendSlice(a, marker);
     }
+}
+
+fn adjustedOrder(current: i64, diff: i64) i128 {
+    const step: i128 = diff;
+    const sum = current + if (diff < 0 and @mod(current, 10) == 0) 10 * step else step;
+    return if (diff > 0) sum + (9 - @mod(sum, 10)) else sum;
 }
 
 fn rangeStartsBefore(_: void, lhs: Range, rhs: Range) bool {
