@@ -179,7 +179,7 @@ const states = [_]struct { name: []const u8, bullet: ?[]const u8 }{
     .{ .name = "BLOCKED", .bullet = "[!]" },
     .{ .name = "HANDLED", .bullet = "[>]" },
     .{ .name = "PLANNED", .bullet = "[<]" },
-    .{ .name = "ASSIGNED", .bullet = "[~]" },
+    .{ .name = "ASSIGNED", .bullet = "[@]" },
     .{ .name = "CANCELED", .bullet = "[-]" },
 };
 
