@@ -23,9 +23,10 @@ pub fn updateTasks(
     if (use_ranges) {
         const length = if (helix_ranges) try std.unicode.utf8CountCodepoints(content) else content.len;
         for (ranges) |*range| {
-            if (range.start == length and range.start > 0 and range.size == 0)
+            if (order == null and range.start == length and range.start > 0 and range.size == 0)
                 range.start -= 1;
-            if (range.start >= length) return error.RangeOutsideFile;
+            if (range.start > length or (range.start == length and (order == null or range.size != 0)))
+                return error.RangeOutsideFile;
         }
         std.mem.sort(Range, ranges, {}, rangeStartsBefore);
     }
@@ -37,10 +38,15 @@ pub fn updateTasks(
     var start: usize = 0;
     var range_end: usize = 0;
     var selection_end: usize = 0;
+    var order_selection_end: usize = 0;
     var number: usize = 1;
     var separator: u8 = '\n';
+    var order_group: OrderGroup = .{};
 
-    while (start < content.len) : (number += 1) {
+    var final_empty_line = order != null and (content.len == 0 or
+        content[content.len - 1] == '\n' or content[content.len - 1] == '\r');
+    while (start < content.len or final_empty_line) : (number += 1) {
+        if (start == content.len) final_empty_line = false;
         var newline = std.mem.indexOfScalarPos(u8, content, start, separator);
         if (newline == null and separator == '\n') {
             separator = '\r';
@@ -48,15 +54,26 @@ pub fn updateTasks(
         }
         const end = if (newline) |index| index + 1 else content.len;
         var range_selected = false;
+        var order_range_selected = false;
         if (use_ranges) {
             const range_start = range_end;
+            const order_continues = order_selection_end > range_start;
+            if (!order_continues) {
+                if (order) |edit| try order_group.finish(a, &output, edit.value);
+            }
+            order_range_selected = order_continues;
             range_end = if (helix_ranges)
                 range_end + try std.unicode.utf8CountCodepoints(content[start..end])
             else
                 end;
-            while (remaining.len != 0 and remaining[0].start < range_end) {
+            while (remaining.len != 0 and (remaining[0].start < range_end or
+                (newline == null and remaining[0].start == range_end)))
+            {
                 const range = remaining[0];
                 range_selected = true;
+                order_range_selected = true;
+                // Sizes select whole overlapping lines for order edits, including byte ranges.
+                order_selection_end = @max(order_selection_end, range.start +| range.size);
                 if (helix_ranges)
                     selection_end = @max(selection_end, range.start +| range.size);
                 remaining = remaining[1..];
@@ -67,7 +84,7 @@ pub fn updateTasks(
 
         const selected_state = if (if (line_number) |target| target == number else range_selected) state else null;
         const selected_enable = if (if (enable_line) |target| target == number else range_selected) enable else null;
-        const selected_order = if (if (order_line) |target| target == number else range_selected) order else null;
+        const selected_order = if (if (order_line) |target| target == number else order_range_selected) order else null;
         if (selected_state != null or selected_enable != null or selected_order != null) {
             var body_end = newline orelse end;
             if (separator == '\n' and body_end > start and content[body_end - 1] == '\r') body_end -= 1;
@@ -87,7 +104,16 @@ pub fn updateTasks(
                 }
             }
             if (selected_order) |edit| {
-                try updateOrder(a, &output, output_start, edit.diff);
+                const minimum = try removeOrders(a, &output, output_start);
+                if (order_group.insertion == null) {
+                    order_group.insertion = output.items.len;
+                    order_group.needs_space = output.items.len > output_start and
+                        output.items[output.items.len - 1] != ' ';
+                }
+                if (minimum) |value| {
+                    order_group.minimum = if (order_group.minimum) |previous| @min(previous, value) else value;
+                }
+                if (edit.line != null) try order_group.finish(a, &output, edit.value);
             }
             changed = changed or !std.mem.eql(u8, line, output.items[output_start..]);
             try output.appendSlice(a, content[body_end..end]);
@@ -97,13 +123,15 @@ pub fn updateTasks(
         start = end;
     }
 
+    if (order) |edit| try order_group.finish(a, &output, edit.value);
     if (@max(line_number orelse 0, enable_line orelse 0, order_line orelse 0) >= number) return error.LineOutsideFile;
     if (!changed and !(state != null and (line_number != null or use_ranges)) and
         !(order != null and (order_line != null or use_ranges))) return null;
     return try output.toOwnedSlice(a);
 }
 
-fn updateOrder(a: std.mem.Allocator, output: *std.ArrayList(u8), line_start: usize, diff: i64) !void {
+fn removeOrders(a: std.mem.Allocator, output: *std.ArrayList(u8), line_start: usize) !?i64 {
+    var minimum: ?i64 = null;
     var search_start = line_start;
     while (std.mem.indexOfPos(u8, output.items, search_start, "&#")) |marker| {
         const start = marker + 2;
@@ -111,42 +139,42 @@ fn updateOrder(a: std.mem.Allocator, output: *std.ArrayList(u8), line_start: usi
         if (end < output.items.len and output.items[end] == '-') end += 1;
         const digits_start = end;
         while (end < output.items.len and std.ascii.isDigit(output.items[end])) : (end += 1) {}
-        if (end > digits_start) {
-            const current = try std.fmt.parseInt(i64, output.items[start..end], 10);
-            const sum = adjustedOrder(current, diff);
-            if (sum < 0) {
-                var remove_start = marker;
-                if (marker > line_start and output.items[marker - 1] == ' ') {
-                    remove_start -= 1;
-                } else if (end < output.items.len and output.items[end] == ' ') {
-                    end += 1;
-                }
-                try output.replaceRange(a, remove_start, end - remove_start, "");
-                return;
-            }
-            const updated = std.math.cast(i64, sum) orelse return error.Overflow;
-            if (updated == current) return;
-            var buffer: [20]u8 = undefined;
-            const replacement = try std.fmt.bufPrint(&buffer, "{d}", .{updated});
-            try output.replaceRange(a, start, end - start, replacement);
-            return;
+        if (end == digits_start) {
+            search_start = start;
+            continue;
         }
-        search_start = start;
+        const current = try std.fmt.parseInt(i64, output.items[start..end], 10);
+        minimum = if (minimum) |value| @min(value, current) else current;
+        var remove_start = marker;
+        if (marker > line_start and output.items[marker - 1] == ' ') {
+            remove_start -= 1;
+        } else if (end < output.items.len and output.items[end] == ' ') {
+            end += 1;
+        }
+        try output.replaceRange(a, remove_start, end - remove_start, "");
+        search_start = remove_start;
     }
-    if (diff > 0) {
-        const needs_space = output.items.len > line_start and output.items[output.items.len - 1] != ' ';
-        var buffer: [22]u8 = undefined;
-        const updated = std.math.cast(i64, adjustedOrder(0, diff)) orelse return error.Overflow;
-        const marker = try std.fmt.bufPrint(&buffer, "{s}&#{d}", .{ if (needs_space) " " else "", updated });
-        try output.appendSlice(a, marker);
-    }
+    return minimum;
 }
 
-fn adjustedOrder(current: i64, diff: i64) i128 {
-    const step: i128 = diff;
-    const sum = current + if (diff < 0 and @mod(current, 10) == 0) 10 * step else step;
-    return if (diff > 0) sum + (9 - @mod(sum, 10)) else sum;
-}
+const OrderGroup = struct {
+    insertion: ?usize = null,
+    needs_space: bool = false,
+    minimum: ?i64 = null,
+
+    fn finish(self: *OrderGroup, a: std.mem.Allocator, output: *std.ArrayList(u8), value: i64) !void {
+        if (self.insertion) |position| {
+            if (value != -1) {
+                var buffer: [24]u8 = undefined;
+                const marker = try std.fmt.bufPrint(&buffer, "{s}&#{d}", .{
+                    if (self.needs_space) " " else "", self.minimum orelse value,
+                });
+                try output.replaceRange(a, position, 0, marker);
+            }
+        }
+        self.* = .{};
+    }
+};
 
 fn rangeStartsBefore(_: void, lhs: Range, rhs: Range) bool {
     return lhs.start < rhs.start;
@@ -166,6 +194,69 @@ test "Helix selections update every overlapping line once" {
         "CUSTOM é first\r\n- CUSTOM second\r\n# CUSTOM third\r\n- fourth\r\nCUSTOM last",
         updated,
     );
+}
+
+test "order edits consolidate entire lines and use absolute defaults" {
+    const a = std.testing.allocator;
+    const cases = [_]struct { input: []const u8, expected: []const u8, value: i64 = 0 }{
+        .{ .input = "task", .expected = "task &#0" },
+        .{ .input = "task", .expected = "task &#42", .value = 42 },
+        .{ .input = "task &#19", .expected = "task &#19", .value = 42 },
+        .{ .input = "&#7 task &#2 middle &#9", .expected = "task middle &#2" },
+        .{ .input = "task &#19 &#0", .expected = "task", .value = -1 },
+        .{ .input = "task", .expected = "task", .value = -1 },
+        .{ .input = "&#2&#3", .expected = "&#2" },
+        .{ .input = "task &#-5 &#3", .expected = "task &#-5" },
+        .{ .input = "task &# &#- &#x", .expected = "task &# &#- &#x &#0" },
+        .{ .input = "task &#9223372036854775807", .expected = "task &#9223372036854775807" },
+        .{ .input = "task &#-9223372036854775808", .expected = "task &#-9223372036854775808" },
+        .{ .input = "", .expected = "&#0" },
+        .{ .input = "task\r\n", .expected = "task &#0\r\n" },
+    };
+    for (cases) |case| {
+        const updated = (try updateTasks(a, case.input, null, null, null, null, .{ .value = case.value, .line = 1 }, &.{}, false)).?;
+        defer a.free(updated);
+        try std.testing.expectEqualStrings(case.expected, updated);
+    }
+}
+
+test "order ranges consolidate multiline selections and keep independent selections separate" {
+    const a = std.testing.allocator;
+    const content = "é first &#9\r\nsecond &#3\r\nthird &#8\r\nfourth &#4\r\nlast &#7";
+    const second = std.mem.indexOf(u8, content, "second").?;
+    const third = std.mem.indexOf(u8, content, "third").?;
+    const last = std.mem.indexOf(u8, content, "last").?;
+    for ([_]bool{ false, true }) |helix| {
+        var ranges = [_]Range{
+            .{ .start = last - @intFromBool(helix), .size = 1 },
+            .{ .start = 2, .size = second + 2 - @intFromBool(helix) },
+            .{ .start = 3, .size = 1 },
+            .{ .start = third - @intFromBool(helix), .size = 1 },
+        };
+        const updated = (try updateTasks(a, content, null, null, null, null, .{ .value = 0, .line = null }, &ranges, helix)).?;
+        defer a.free(updated);
+        try std.testing.expectEqualStrings("é first &#3\r\nsecond\r\nthird &#8\r\nfourth &#4\r\nlast &#7", updated);
+    }
+}
+
+test "order removal covers all selected lines but not a selection's exclusive end" {
+    const a = std.testing.allocator;
+    const content = "first &#9\nsecond &#3\nlast &#7";
+    var ranges = [_]Range{.{ .start = 2, .size = std.mem.indexOf(u8, content, "last").? - 2 }};
+    const updated = (try updateTasks(a, content, null, null, null, null, .{ .value = -1, .line = null }, &ranges, true)).?;
+    defer a.free(updated);
+    try std.testing.expectEqualStrings("first\nsecond\nlast &#7", updated);
+}
+
+test "order ranges support EOF and empty lines" {
+    const a = std.testing.allocator;
+    for ([_][]const u8{ "", "task", "task\n" }) |content| {
+        var ranges = [_]Range{.{ .start = content.len, .size = 0 }};
+        const updated = (try updateTasks(a, content, null, null, null, null, .{ .value = 0, .line = null }, &ranges, true)).?;
+        defer a.free(updated);
+        const expected = if (content.len == 0) "&#0" else if (content[content.len - 1] == '\n') "task\n&#0" else "task &#0";
+        try std.testing.expectEqualStrings(expected, updated);
+    }
 }
 
 const states = [_]struct { name: []const u8, bullet: ?[]const u8 }{

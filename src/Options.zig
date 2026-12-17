@@ -17,7 +17,7 @@ pub const Range = struct {
 };
 
 pub const Order = struct {
-    diff: i64,
+    value: i64,
     line: ?usize,
 };
 
@@ -100,14 +100,14 @@ pub fn parse(self: *Self) !void {
         } else if (arg.is("-O", "--order")) {
             const value = (args.pop() orelse return error.ExpectedOrder).arg;
             const end = std.mem.indexOfScalar(u8, value, ':') orelse value.len;
-            const diff = value[0..end];
-            if (diff.len == 0) return error.ExpectedOrder;
-            const digits = if (diff[0] == '-' or diff[0] == '+') diff[1..] else diff;
+            const number = value[0..end];
+            if (number.len == 0) return error.ExpectedOrder;
+            const digits = if (number[0] == '-' or number[0] == '+') number[1..] else number;
             for (digits) |digit| {
                 if (!std.ascii.isDigit(digit)) return error.InvalidCharacter;
             }
             self.order = .{
-                .diff = try std.fmt.parseInt(i64, diff, 10),
+                .value = try std.fmt.parseInt(i64, number, 10),
                 .line = if (end < value.len) try parseLineNumber(value[end + 1 ..]) else null,
             };
         } else if (arg.is("-n", "--newline")) {
@@ -169,7 +169,7 @@ pub fn printHelp(self: Self, w: *std.Io.Writer) !void {
     try w.print("  -r/--range START:SIZE  Select a line by byte offset for Markdown edits (repeatable)\n", .{});
     try w.print("  -s/--state STATE[:LINE]  Update Markdown state (1-based line); use - to clear\n", .{});
     try w.print("  -e/--enable BOOL[:LINE]  Use square brackets (1) or round brackets (0) for a task annotation (1-based line)\n", .{});
-    try w.print("  -O/--order DIFF[:LINE]  Add a signed difference to an order element (1-based line)\n", .{});
+    try w.print("  -O/--order ORDER[:LINE]  Consolidate order markers using their minimum, or ORDER if absent; -1 removes all (1-based line)\n", .{});
     try w.print("  -n/--newline     Change newlines to Linux format\n", .{});
     try w.print("  -i/--input       Input filename\n", .{});
     try w.print("  -o/--output      Output filename\n", .{});
